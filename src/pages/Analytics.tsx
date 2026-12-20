@@ -47,7 +47,7 @@ const Analytics = () => {
               <Badge variant="outline" size="sm"><BarChart3 size={12} className="mr-1" />Insights</Badge>
             </div>
             <h1 className="text-3xl font-bold tracking-tight font-display">Analytics</h1>
-            <p className="text-muted-foreground">Monitor delivery performance and messaging patterns</p>
+            <p className="text-muted-foreground">Message records include simulations and self-reported device outcomes; they are not proof of delivery.</p>
           </div>
           <Select value={timeRange} onValueChange={setTimeRange}>
             <SelectTrigger className="h-9 w-[160px]"><Calendar className="mr-2 h-4 w-4" /><SelectValue /></SelectTrigger>
@@ -67,7 +67,7 @@ const Analytics = () => {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm text-muted-foreground">Delivery rate</p>
+                    <p className="text-sm text-muted-foreground">Logged delivered status rate</p>
                     <p className="text-3xl font-bold tabular font-display">{isLoading ? "…" : `${data?.deliveryRate ?? 0}%`}</p>
                   </div>
                   <CheckCircle2 className="text-success" size={22} />

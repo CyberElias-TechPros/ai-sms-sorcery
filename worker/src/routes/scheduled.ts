@@ -8,8 +8,13 @@ import { uuid } from '../lib/crypto';
 import { asString, asEnum, asBool, asIsoDate, asRecipients } from '../lib/validate';
 import { AuthContext } from '../lib/auth';
 import { CampaignRow, UserRow, publicCampaign, RecipientJson } from '../lib/rows';
-import { createMessages, deliverMessages, enqueueDispatch } from '../dispatch';
+import { createMessages, deliverMessages, enqueueDispatch, getSettings, applyCompliance, preparePersonalizedBodies } from '../dispatch';
 import { logAudit } from './auth';
+
+async function validateCampaignBodies(env: Env, userId: string, body: string, recipients: RecipientJson[]): Promise<void> {
+  const settings = await getSettings(env, userId);
+  preparePersonalizedBodies(applyCompliance(body, settings).body, recipients);
+}
 
 const CHANNELS = ['sms', 'whatsapp', 'both'] as const;
 const FILTERS: Record<string, string> = {
@@ -74,6 +79,8 @@ export async function createCampaign(ctx: AuthContext, env: Env, request: Reques
     }
   }
 
+  if (!wantDraft) await validateCampaignBodies(env, ctx.user.id, messageBody, recipients);
+
   const now = nowIso();
   const id = uuid();
   await env.DB.prepare(
@@ -120,6 +127,10 @@ export async function updateCampaign(ctx: AuthContext, env: Env, request: Reques
   let scheduledAt = existing.scheduled_at;
   if (body.scheduledAt !== undefined || body.scheduledTime !== undefined) {
     scheduledAt = asIsoDate(body.scheduledAt ?? body.scheduledTime, 'scheduledAt', { required: existing.status !== 'draft', future: true }) ?? null;
+  }
+
+  if (existing.status !== 'draft') {
+    await validateCampaignBodies(env, ctx.user.id, messageBody, JSON.parse(recipientsJson) as RecipientJson[]);
   }
 
   await env.DB.prepare(
@@ -198,6 +209,7 @@ export async function campaignAction(ctx: AuthContext, env: Env, request: Reques
       const scheduledAt = asIsoDate(body.scheduledAt ?? body.scheduledTime, 'scheduledAt', { required: true, future: true })!;
       const recipients = JSON.parse(existing.recipients || '[]') as RecipientJson[];
       if (recipients.length === 0) throw badRequest('Add at least one recipient before scheduling');
+      await validateCampaignBodies(env, ctx.user.id, existing.body, recipients);
       await env.DB.prepare("UPDATE campaigns SET status = 'scheduled', scheduled_at = ?, updated_at = ? WHERE id = ?")
         .bind(scheduledAt, nowIso(), existing.id)
         .run();
@@ -208,6 +220,9 @@ export async function campaignAction(ctx: AuthContext, env: Env, request: Reques
       if (['sending', 'completed', 'cancelled'].includes(existing.status)) {
         throw conflict(`A ${existing.status} campaign cannot be sent now`);
       }
+      const recipients = JSON.parse(existing.recipients || '[]') as RecipientJson[];
+      if (recipients.length === 0) throw badRequest('Campaign has no recipients');
+      await validateCampaignBodies(env, ctx.user.id, existing.body, recipients);
       // Fire immediately: create + deliver messages synchronously via dispatch pipeline.
       const claimed = await env.DB.prepare(
         "UPDATE campaigns SET status = 'sending', scheduled_at = ?, updated_at = ? WHERE id = ? AND status IN ('draft','paused','scheduled','failed')",
@@ -217,9 +232,6 @@ export async function campaignAction(ctx: AuthContext, env: Env, request: Reques
       if ((claimed.meta.changes ?? 0) === 0) throw conflict('Campaign was already claimed for sending');
 
       const user = (await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(ctx.user.id).first<UserRow>())!;
-      const recipients = JSON.parse(existing.recipients || '[]') as RecipientJson[];
-      if (recipients.length === 0) throw badRequest('Campaign has no recipients');
-
       const result = await createMessages(env, user, {
         recipients: recipients.map((r) => ({ contactId: r.contactId, phoneNumber: r.phoneNumber, name: r.name })),
         body: existing.body,

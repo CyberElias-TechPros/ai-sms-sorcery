@@ -27,3 +27,7 @@ worker/.wrangler/
 node_modules/
 .env
 .env.local
+
+# Python test artifacts
+__pycache__/
+*.py[cod]

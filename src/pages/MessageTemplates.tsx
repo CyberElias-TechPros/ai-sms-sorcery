@@ -1,3 +1,4 @@
+import { smsSegments } from "../../worker/src/lib/smsSegments";
 /**
  * Message Templates — live CRUD backed by the Sorcery API.
  */
@@ -196,7 +197,7 @@ const MessageTemplates = () => {
             <div className="space-y-2">
               <Label htmlFor="content">Message Content</Label>
               <Textarea id="content" placeholder="Write your template… use {{name}} for personalization" rows={5} value={content} onChange={(e) => setContent(e.target.value)} />
-              <p className="text-xs text-muted-foreground">{content.length} / 160 characters{content.length > 160 && <span className="text-warning ml-1">(will be split into segments)</span>}</p>
+              <p className="text-xs text-muted-foreground">Estimated {smsSegments(content).segments} SMS part(s) · {smsSegments(content).encoding}. Final text and carrier rules may change the count.</p>
             </div>
           </div>
           <DialogFooter>
@@ -230,8 +231,7 @@ const MessageTemplates = () => {
                 <Label htmlFor="edit-content">Message Content</Label>
                 <Textarea id="edit-content" rows={5} value={currentTemplate.content} onChange={(e) => setCurrentTemplate({ ...currentTemplate, content: e.target.value })} />
                 <p className="text-xs text-muted-foreground">
-                  {currentTemplate.content.length} / 160 characters
-                  {currentTemplate.content.length > 160 && <span className="text-warning ml-1">(will be split)</span>}
+                  Estimated {smsSegments(currentTemplate.content).segments} SMS part(s) · {smsSegments(currentTemplate.content).encoding}. Final text and carrier rules may change the count.
                 </p>
               </div>
             </div>

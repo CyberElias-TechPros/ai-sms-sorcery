@@ -1,0 +1,45 @@
+name: Verify
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            worker/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: python3 -m unittest discover -s tests -v
+      - run: node --experimental-strip-types --test tests/*.test.mjs
+      - run: npm run build
+      - run: npm ci --no-audit --no-fund
+        working-directory: worker
+      - run: npm run typecheck
+        working-directory: worker
+      - name: Run local API regression suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          worker_dir="$PWD/worker"
+          cd "$worker_dir"
+          printf 'CREDENTIALS_ENCRYPTION_KEY=%s\n' "$(openssl rand -base64 32)" > .dev.vars
+          npx wrangler d1 migrations apply ai_sms_sorcery --local
+          npx wrangler dev --local --port 8787 --test-scheduled > /tmp/wrangler.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; rm -f "$worker_dir/.dev.vars"' EXIT
+          for i in {1..60}; do
+            if curl -fsS http://127.0.0.1:8787/api/health > /dev/null; then break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then cat /tmp/wrangler.log; exit 1; fi
+            sleep 1
+          done
+          cd ..
+          API=http://127.0.0.1:8787/api bash scripts/e2e.sh

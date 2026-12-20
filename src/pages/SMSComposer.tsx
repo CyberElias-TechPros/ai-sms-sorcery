@@ -19,7 +19,10 @@ import { toast } from "sonner";
 import { useSendMessages, useCreateCampaign, useTemplates, useTemplateUsage } from "@/hooks/useApi";
 import { useSendQueue } from "@/hooks/useSendQueue";
 import { getHourlySendState, isMobileDevice } from "@/lib/smsUri";
+import { smsSegments } from "../../worker/src/lib/smsSegments";
+import { hasNameVariable, renderNameVariable } from "../../worker/src/lib/messageTemplate";
 import DeviceSendQueue from "@/components/Messaging/DeviceSendQueue";
+import RecoverDeviceQueue from "@/components/Messaging/RecoverDeviceQueue";
 import { ApiError } from "@/lib/api";
 import { useContacts } from "@/hooks/useApi";
 
@@ -60,6 +63,7 @@ const SMSComposer = () => {
   const { data: contactsData } = useContacts({ pageSize: 200 });
   const sendQueue = useSendQueue();
   const [queueOpen, setQueueOpen] = useState(false);
+  const [consentConfirmed, setConsentConfirmed] = useState(false);
   const hourly = getHourlySendState();
 
   const [message, setMessage] = useState("");
@@ -77,7 +81,8 @@ const SMSComposer = () => {
   const contacts = contactsData?.items || [];
   const templates = templatesData?.items || [];
   const wordCount = message.trim() ? message.trim().split(/\s+/).length : 0;
-  const charCount = message.length;
+  const charCount = Array.from(message).length;
+  const smsEstimate = smsSegments(message);
 
   const filteredContacts = contacts.filter((c) =>
     c.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -126,6 +131,10 @@ const SMSComposer = () => {
       toast.error("Please select at least one recipient");
       return null;
     }
+    if (hasNameVariable(message) && selectedContacts.some((c) => !c.name?.trim())) {
+      toast.error("Every selected recipient needs a name when using {{name}}.");
+      return null;
+    }
     const invalid = selectedContacts.find((c) => !c.phoneNumber.match(/^\+?[1-9]\d{1,14}$/));
     if (invalid) {
       toast.error(`Invalid phone number for ${invalid.name}`);
@@ -145,6 +154,19 @@ const SMSComposer = () => {
    * time, manual on-device confirm, spam-safe pacing.
    */
   const handleDeviceSend = async () => {
+    if (!consentConfirmed) {
+      toast.error("Confirm that recipients have consented and opt-outs have been handled.");
+      return;
+    }
+    if (sendQueue.isActive) {
+      toast.error("Finish or resume the current device queue before starting another.");
+      setQueueOpen(true);
+      return;
+    }
+    if (mediaUrl) {
+      toast.error("Device SMS links cannot attach media. Remove the media URL to continue.");
+      return;
+    }
     const recipients = prepare();
     if (!recipients) return;
 
@@ -161,9 +183,12 @@ const SMSComposer = () => {
         messageId: m.id,
         name: m.toName || nameByPhone.get(m.recipient) || m.recipient,
         phone: m.recipient,
+        body: m.body,
         channel: (m.channel === "whatsapp" ? "whatsapp" : "sms") as "sms" | "whatsapp",
       }));
+      if (!items.length) { toast.error("No messages were staged."); return; }
       sendQueue.start({ body: message, recipients: items });
+      if (result.skippedOptedOut) toast.warning(`${result.skippedOptedOut} recipient(s) skipped — opted out`);
       setQueueOpen(true);
       toast.success(`${items.length} message${items.length !== 1 ? "s" : ""} staged — walk the queue phone-in-hand`);
     } catch (err) {
@@ -205,9 +230,8 @@ const SMSComposer = () => {
           mediaUrl: mediaUrl || undefined,
           idempotencyKey: crypto.randomUUID(),
         });
-        const delivered = result.messages.filter((m) => ["delivered", "sent"].includes(m.status)).length;
         const failed = result.messages.filter((m) => m.status === "failed").length;
-        toast.success(`Message sent to ${result.count} recipient${result.count !== 1 ? "s" : ""}${failed ? ` (${failed} failed)` : ""}`);
+        toast.success(`${result.count} message record${result.count !== 1 ? "s" : ""} created${failed ? ` (${failed} failed)` : ""}. Provider delivery is not guaranteed; sandbox is simulated.`);
         if (result.compliance.footerAppended) {
           toast.info("Opt-out footer was appended for compliance");
         }
@@ -268,7 +292,7 @@ const SMSComposer = () => {
           <Card className="card-ritual">
             <CardContent className="p-4 text-center">
               <p className="text-xs text-muted-foreground">SMS Parts</p>
-              <p className="text-2xl font-display font-bold tabular">{Math.ceil(charCount / 160) || 0}</p>
+              <p className="text-2xl font-display font-bold tabular">{smsEstimate.segments}</p>
             </CardContent>
           </Card>
         </div>
@@ -324,8 +348,9 @@ const SMSComposer = () => {
                   />
                   <div className="flex justify-between mt-2 text-xs text-muted-foreground">
                     <span>{wordCount} words • {charCount} characters</span>
-                    <span>Approx. {Math.ceil(charCount / 160) || 0} SMS part(s)</span>
+                    <span>Estimated {smsEstimate.segments} SMS part(s) · {smsEstimate.encoding}</span>
                   </div>
+                  <p className="mt-1 text-xs text-muted-foreground">Estimate for the text above; the final text may include an opt-out footer. Carrier encoding, segmentation and charges can differ.</p>
                 </div>
 
                 <div>
@@ -395,6 +420,24 @@ const SMSComposer = () => {
                     </div>
                   </PopoverContent>
                 </Popover>
+
+                {selectedContacts.length > 0 && message.trim() && (
+                  <details className="rounded-lg border p-3 text-sm">
+                    <summary className="cursor-pointer font-medium">Preview recipient drafts ({selectedContacts.length})</summary>
+                    <p className="mt-2 text-xs text-muted-foreground">Only {'{{name}}'} is replaced, using each recipient's name. These drafts exclude any automatic opt-out footer; review the final staged text before sending. Carrier charges may differ.</p>
+                    <div className="mt-3 space-y-3 max-h-72 overflow-y-auto">
+                      {selectedContacts.map((contact) => {
+                        const missing = hasNameVariable(message) && !contact.name?.trim();
+                        const preview = missing ? "A name is required for this recipient." : renderNameVariable(message, contact.name);
+                        return <div key={contact.id} className="rounded border p-2">
+                          <p className="font-medium">{contact.name || contact.phoneNumber} · {contact.phoneNumber}</p>
+                          <p className="whitespace-pre-wrap break-words mt-1">{preview}</p>
+                          {!missing && <p className="mt-1 text-xs text-muted-foreground">Draft estimate: {smsSegments(preview).segments} SMS part(s) · {smsSegments(preview).encoding}</p>}
+                        </div>;
+                      })}
+                    </div>
+                  </details>
+                )}
 
                 {selectedContacts.length > 0 && (
                   <div className="flex flex-wrap gap-2">
@@ -504,8 +547,14 @@ const SMSComposer = () => {
                   Send with my phone — your SIM, your number
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  The primary path: each recipient opens in your own {channel === "whatsapp" ? "WhatsApp" : channel === "both" ? "SMS / WhatsApp" : "SMS"} app and you tap send yourself. No cloud gateway — just your phone, paced to stay spam-safe.
+                  The primary path: each recipient opens in your own {channel === "whatsapp" ? "WhatsApp" : channel === "both" ? "SMS / WhatsApp" : "SMS"} app and you tap send yourself. No cloud gateway — just your phone, one at a time. Carrier charges may apply.
                 </p>
+                {!enableScheduling && (
+                  <label className="flex items-start gap-2 text-xs text-muted-foreground">
+                    <input type="checkbox" checked={consentConfirmed} onChange={(e) => setConsentConfirmed(e.target.checked)} className="mt-0.5" />
+                    <span>I have appropriate permission to message these recipients and have handled their opt-outs. I understand I must send and track replies myself.</span>
+                  </label>
+                )}
                 {enableScheduling ? (
                   <Button
                     onClick={handleSendMessage}
@@ -539,13 +588,14 @@ const SMSComposer = () => {
                     </Button>
                   </>
                 )}
+                <RecoverDeviceQueue onRecovered={() => setQueueOpen(true)} />
                 <p className="text-[10px] text-muted-foreground">
                   {enableScheduling
                     ? "Scheduling runs through the cloud provider queue — device blasts send immediately."
                     : isMobileDevice()
-                      ? `Anti-spam throttle: ${hourly.used}/${hourly.max} device opens this hour${hourly.remaining === 0 ? " — cap reached, wait for reset" : ""}.`
+                      ? `${hourly.used} device opens recorded locally this hour. This is not a carrier limit.`
                       : "Open this page on your phone for sms:/WhatsApp hand-off — on desktop, use the copy fallback."}
-                  {" "}Every send is logged in Message Logs.
+                  {" "}Reported outcomes appear in Message Logs; delivery is not verified.
                 </p>
               </CardContent>
             </Card>

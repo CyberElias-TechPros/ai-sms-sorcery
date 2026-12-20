@@ -97,6 +97,8 @@ export async function exportAll(ctx: AuthContext, env: Env): Promise<Response> {
   const templates = (await env.DB.prepare('SELECT * FROM templates WHERE user_id = ?').bind(userId).all<TemplateRow>()).results;
   const campaigns = (await env.DB.prepare('SELECT * FROM campaigns WHERE user_id = ?').bind(userId).all<CampaignRow>()).results;
   const messages = (await env.DB.prepare('SELECT * FROM messages WHERE user_id = ? LIMIT 10000').bind(userId).all<MessageRow>()).results;
+  const suppressions = (await env.DB.prepare('SELECT phone_number, created_at FROM suppressions WHERE user_id = ?').bind(userId).all()).results;
+  const suppressionEvents = (await env.DB.prepare('SELECT phone_number, action, note, created_at FROM suppression_events WHERE user_id = ? ORDER BY created_at').bind(userId).all()).results;
 
   return json({
     format: 'ai-sms-sorcery.account-export.v1',
@@ -107,6 +109,8 @@ export async function exportAll(ctx: AuthContext, env: Env): Promise<Response> {
     templates: templates.map(publicTemplate),
     campaigns: campaigns.map(publicCampaign),
     messages: messages.map(publicMessage),
+    suppressions,
+    suppressionEvents,
   });
 }
 
@@ -123,6 +127,8 @@ export async function deleteAccount(ctx: AuthContext, env: Env, request: Request
   await env.DB.batch([
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
     env.DB.prepare('DELETE FROM contacts WHERE user_id = ?').bind(user.id),
+    env.DB.prepare('DELETE FROM suppressions WHERE user_id = ?').bind(user.id),
+    env.DB.prepare('DELETE FROM suppression_events WHERE user_id = ?').bind(user.id),
     env.DB.prepare('DELETE FROM templates WHERE user_id = ?').bind(user.id),
     env.DB.prepare('DELETE FROM messages WHERE user_id = ?').bind(user.id),
     env.DB.prepare('DELETE FROM campaigns WHERE user_id = ?').bind(user.id),

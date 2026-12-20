@@ -22,8 +22,8 @@ import {
 } from "lucide-react";
 import { useSendQueue } from "@/hooks/useSendQueue";
 import { isMobileDevice } from "@/lib/smsUri";
+import { smsSegments } from "../../../worker/src/lib/smsSegments";
 import { api, ApiError } from "@/lib/api";
-import type { MessageStatus } from "@/lib/types";
 
 interface DeviceSendQueueProps {
   open: boolean;
@@ -46,39 +46,59 @@ const DeviceSendQueue = ({ open, onOpenChange, onComplete }: DeviceSendQueueProp
     isActive,
   } = useSendQueue();
   const [busy, setBusy] = useState(false);
+  const [checked, setChecked] = useState<{ id: string; runId: string; phone: string; body: string; channel: string; at: number } | null>(null);
 
   const total = queue?.items.length ?? 0;
   const completed = done.length;
   const progress = total ? Math.round((completed / total) * 100) : 0;
 
-  // Mirror on-device outcomes into the message log (honest states).
-  const recordStatus = async (messageId: string, status: Extract<MessageStatus, "sent" | "delivered" | "failed" | "cancelled">) => {
+  // Persist the user's report before advancing, so a network failure can be retried.
+  const recordOutcome = async (status: "sent" | "failed" | "cancelled") => {
+    if (!current || busy) return;
+    setBusy(true);
     try {
-      await api.markMessage(messageId, status);
+      await api.markMessage(current.messageId, status);
+      if (status === "sent") confirmSent();
+      else if (status === "failed") markFailed();
+      else skip();
     } catch (err) {
-      // Non-fatal: local queue remains the source of truth for the run.
-      console.warn("status mirror failed:", err instanceof ApiError ? err.message : err);
+      toast.error(err instanceof ApiError ? err.message : "Could not save the outcome. Please retry.");
+    } finally {
+      setBusy(false);
     }
   };
 
-  const handleConfirm = async () => {
-    if (!current) return;
+  const handleConfirm = () => recordOutcome("sent");
+  const handleSkip = () => recordOutcome("cancelled");
+  const handleFailed = () => recordOutcome("failed");
+
+  const checkRecipient = async () => {
+    if (!current || !queue || busy) return;
+    const id = current.messageId;
+    const runId = queue.runId;
     setBusy(true);
-    confirmSent();
-    await recordStatus(current.messageId, "sent");
-    setBusy(false);
+    setChecked(null);
+    try {
+      const fresh = await api.checkDeviceHandoff(id);
+      if (fresh.recipient !== current.phone || fresh.body !== (current.body ?? queue?.body) || fresh.channel !== current.channel) {
+        throw new Error("The stored message differs from the server. Do not send it; contact support.");
+      }
+      setChecked({ id, runId, phone: fresh.recipient, body: fresh.body, channel: fresh.channel, at: Date.now() });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not check recipient");
+    } finally { setBusy(false); }
   };
 
-  const handleSkip = async () => {
-    if (!current) return;
-    skip();
-    await recordStatus(current.messageId, "cancelled");
-  };
-
-  const handleFailed = async () => {
-    if (!current) return;
-    markFailed();
-    await recordStatus(current.messageId, "failed");
+  const openChecked = () => {
+    if (!current || !queue || checked?.id !== current.messageId || checked.runId !== queue.runId ||
+      checked.phone !== current.phone || checked.body !== (current.body ?? queue.body) ||
+      checked.channel !== current.channel || Date.now() - checked.at > 60_000) {
+      setChecked(null);
+      toast.error("Please check the recipient again before opening the app.");
+      return;
+    }
+    setChecked(null);
+    void openCurrent().catch(() => toast.error("Could not open the messaging app. Check the message and try again."));
   };
 
   // When the run completes, surface the summary once.
@@ -100,7 +120,7 @@ const DeviceSendQueue = ({ open, onOpenChange, onComplete }: DeviceSendQueueProp
           </DialogTitle>
           <DialogDescription>
             Each message opens in your phone's own {current?.channel === "whatsapp" ? "WhatsApp" : "SMS"} app —
-            <strong> your SIM, your number, your network</strong>. Tap send on your phone, then confirm here.
+            <strong> your SIM, your number, your network</strong>. Tap send on your phone, then report the outcome here. Delivery cannot be verified; carrier charges may apply.
           </DialogDescription>
         </DialogHeader>
 
@@ -115,7 +135,7 @@ const DeviceSendQueue = ({ open, onOpenChange, onComplete }: DeviceSendQueueProp
             </div>
             <h3 className="font-display text-xl">Queue complete</h3>
             <p className="text-sm text-muted-foreground tabular">
-              {done.filter((d) => d.status === "sent").length} sent ·{" "}
+              {done.filter((d) => d.status === "sent").length} reported sent ·{" "}
               {done.filter((d) => d.status === "skipped").length} skipped ·{" "}
               {done.filter((d) => d.status === "failed").length} failed
             </p>
@@ -149,35 +169,44 @@ const DeviceSendQueue = ({ open, onOpenChange, onComplete }: DeviceSendQueueProp
                 </div>
 
                 <div className="mt-4 rounded-lg bg-muted/60 p-3 text-sm whitespace-pre-wrap max-h-32 overflow-y-auto">
-                  {queue.body}
+                  {current.body ?? queue.body}
                 </div>
 
+                {current.channel === "sms" && <p className="mt-2 text-xs text-muted-foreground">Final text estimate: {smsSegments(current.body ?? queue.body).segments} SMS part(s) · {smsSegments(current.body ?? queue.body).encoding}. Your phone and carrier may calculate or charge differently.</p>}
+
                 <div className="mt-4 grid grid-cols-2 gap-2">
-                  <Button size="lg" className="shadow-glow col-span-2" onClick={openCurrent}>
-                    <Smartphone size={16} className="mr-2" />
-                    Open {current.channel === "whatsapp" ? "WhatsApp" : "SMS app"}
-                  </Button>
+                  {checked?.id === current.messageId ? (
+                    <Button size="lg" className="shadow-glow col-span-2" onClick={openChecked} disabled={busy}>
+                      <Smartphone size={16} className="mr-2" />
+                      Open {current.channel === "whatsapp" ? "WhatsApp" : "SMS app"}
+                    </Button>
+                  ) : (
+                    <Button size="lg" className="shadow-glow col-span-2" onClick={checkRecipient} disabled={busy}>
+                      {busy ? "Checking…" : "Check recipient before opening"}
+                    </Button>
+                  )}
                   <Button variant="outline" onClick={handleConfirm} disabled={busy}>
                     <Check size={15} className="mr-1.5 text-success" /> I sent it — next
                   </Button>
-                  <Button variant="ghost" onClick={() => navigator.clipboard.writeText(queue.body).then(() => toast.success("Message copied"))}>
+                  <Button variant="ghost" onClick={() => navigator.clipboard.writeText(current.body ?? queue.body).then(() => toast.success("Message copied"))}>
                     <Copy size={15} className="mr-1.5" /> Copy text
                   </Button>
                 </div>
 
+                <p className="mt-2 text-xs text-muted-foreground">The check is point-in-time only. Verify consent and any recent STOP replies yourself before sending. Use only one tab for this queue.</p>
                 <Separator className="my-4" />
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3">
-                    <Button variant="ghost" size="sm" className="h-8 text-muted-foreground" onClick={handleSkip}>
+                    <Button variant="ghost" size="sm" className="h-8 text-muted-foreground" onClick={handleSkip} disabled={busy}>
                       <SkipForward size={14} className="mr-1" /> Skip
                     </Button>
-                    <Button variant="ghost" size="sm" className="h-8 text-destructive" onClick={handleFailed}>
+                    <Button variant="ghost" size="sm" className="h-8 text-destructive" onClick={handleFailed} disabled={busy}>
                       <X size={14} className="mr-1" /> Failed
                     </Button>
                   </div>
                   <div className="flex items-center gap-2">
                     <Switch id="pace" checked={pace} onCheckedChange={setPace} />
-                    <Label htmlFor="pace" className="text-xs text-muted-foreground">Anti-spam pacing</Label>
+                    <Label htmlFor="pace" className="text-xs text-muted-foreground">Pause after opening</Label>
                   </div>
                 </div>
 

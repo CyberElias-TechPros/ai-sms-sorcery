@@ -1,6 +1,6 @@
 # Sorcery — Divine AI Messaging for SMS & WhatsApp
 
-**Sorcery** is a production-grade AI messaging studio: generate on-brand SMS & WhatsApp copy
+**Sorcery** is an in-development AI messaging studio: generate on-brand SMS & WhatsApp copy
 in seconds, manage contacts and templates, schedule campaigns, and track every delivery —
 one calm, cinematic workspace.
 
@@ -23,8 +23,7 @@ one calm, cinematic workspace.
 | **Analytics** | Delivery rate, volume by channel, category breakdown — computed from real data. |
 | **Security** | PBKDF2 passwords (210k), opaque hashed sessions, AES-256-GCM credential vault, rate limiting, idempotent sends, server-side validation everywhere. |
 
-Everything works **end-to-end out of the box** (Sandbox + Sorcery). Real provider keys are
-optional upgrades, stored encrypted and never exposed to the client.
+The sandbox simulates provider delivery; it does not send real SMS. The phone-URI flow opens a composer for each recipient and requires the user to send manually. It cannot verify delivery or receive opt-out replies, and carrier charges may apply. This project is **not yet production-ready**; see [the skills and production roadmap](docs/PRODUCTION-ROADMAP.md) for remaining work and limitations.
 
 ---
 
@@ -47,22 +46,20 @@ cd .. && npm run dev              # → app on http://localhost:8080 (proxies /a
 Verify everything:
 
 ```bash
-API=http://127.0.0.1:8787/api bash scripts/e2e.sh   # 67-check happy-path suite
+API=http://127.0.0.1:8787/api bash scripts/e2e.sh   # API regression suite
 ```
 
 ---
 
 ## 📦 Deployment
 
-Full guide: **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** — or run the one-shot script:
+Full guide: **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**. Start with an offline deployment plan:
 
 ```bash
-export CLOUDFLARE_API_TOKEN=…          # your Cloudflare API token
-bash scripts/deploy-cloudflare.sh      # creates D1/KV/Queue, applies migrations, deploys the worker
+bash scripts/deploy-cloudflare.sh
 ```
 
-Frontend: push to GitHub → import in Vercel → update `vercel.json`'s `/api` rewrite with your
-worker URL. Done.
+The checked-in configuration points to specific existing resources. Review and configure your own targets before deployment. The deploy script requires explicit confirmations and never creates resources or changes the credential-vault key. No deployment is production-ready without the reviews listed in the guide.
 
 ---
 
@@ -102,7 +99,8 @@ See [`.env.example`](.env.example). Secrets (Worker):
 | Secret | Purpose |
 | --- | --- |
 | `CREDENTIALS_ENCRYPTION_KEY` | AES-256-GCM key for the provider credential vault (`openssl rand -base64 32`) |
-| `WEBHOOK_SIGNING_SECRET` | optional — Twilio status-callback signature verification |
+
+Provider status callback endpoints are disabled until authenticated, tenant-bound integrations are implemented.
 
 ## 📄 License
 

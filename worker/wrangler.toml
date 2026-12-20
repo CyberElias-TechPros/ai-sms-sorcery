@@ -48,4 +48,3 @@ crons = ["* * * * *"]
 
 # Secrets (set via `wrangler secret put`, never committed):
 #   CREDENTIALS_ENCRYPTION_KEY   base64 32-byte AES-256-GCM key for provider credential encryption
-#   WEBHOOK_SIGNING_SECRET       optional Twilio auth token for status-callback signature verification

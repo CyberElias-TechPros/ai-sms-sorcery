@@ -14,6 +14,7 @@ import { rateLimit } from './lib/ratelimit';
 
 import * as authRoutes from './routes/auth';
 import * as contacts from './routes/contacts';
+import * as suppressions from './routes/suppressions';
 import * as templates from './routes/templates';
 import * as ai from './routes/ai';
 import * as messages from './routes/messages';
@@ -70,6 +71,10 @@ router.get('/api/contacts/:id', authed((a, env, _req, p) => contacts.getContact(
 router.patch('/api/contacts/:id', authed((a, env, req, p) => contacts.updateContact(a, env, req, p)));
 router.delete('/api/contacts/:id', authed((a, env, _req, p) => contacts.deleteContact(a, env, p)));
 
+// ── phone-based suppression ─────────────────────────────────────────
+router.get('/api/suppressions', authed((a, env, req) => suppressions.listSuppressions(a, env, req)));
+router.post('/api/suppressions', authed((a, env, req) => suppressions.changeSuppression(a, env, req)));
+
 // ── templates ───────────────────────────────────────────────────────
 router.get('/api/templates', authed((a, env, req) => templates.listTemplates(a, env, req)));
 router.post('/api/templates', authed((a, env, req) => templates.createTemplate(a, env, req)));
@@ -87,9 +92,11 @@ router.get('/api/ai/history', authed((a, env, req) => ai.history(a, env, req)));
 router.post('/api/messages/send', authed((a, env, req) => messages.sendMessages(a, env, req)));
 router.get('/api/messages', authed((a, env, req) => messages.listMessages(a, env, req)));
 router.get('/api/messages/export', authed((a, env) => messages.exportMessages(a, env)));
+router.get('/api/messages/device-pending', authed((a, env, req) => messages.listPendingDeviceMessages(a, env, req)));
 router.get('/api/messages/:id', authed((a, env, _req, p) => messages.getMessage(a, env, p)));
 router.post('/api/messages/:id/resend', authed((a, env, req, p) => messages.resendMessage(a, env, req, p)));
 router.post('/api/messages/:id/cancel', authed((a, env, _req, p) => messages.cancelMessage(a, env, p)));
+router.get('/api/messages/:id/device-check', authed((a, env, _req, p) => messages.checkDeviceHandoff(a, env, p)));
 router.post('/api/messages/:id/mark', authed((a, env, req, p) => messages.markMessage(a, env, req, p)));
 
 // ── scheduled campaigns ─────────────────────────────────────────────
@@ -119,8 +126,8 @@ router.post('/api/credentials/test', authed((a, env, req) => credentials.testCre
 router.delete('/api/credentials/:id', authed((a, env, _req, p) => credentials.deleteCredential(a, env, p)));
 
 // ── webhooks ────────────────────────────────────────────────────────
-router.post('/api/webhooks/sms/twilio/:messageId', pub((env, req, p) => webhooks.twilioStatus(env, req, p)));
-router.post('/api/webhooks/sms/status', pub((env, req) => webhooks.genericStatus(env, req)));
+router.post('/api/webhooks/sms/twilio/:messageId', pub(() => webhooks.disabledStatusWebhook()));
+router.post('/api/webhooks/sms/status', pub(() => webhooks.disabledStatusWebhook()));
 
 export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {

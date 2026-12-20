@@ -27,7 +27,6 @@ import { useMessages, useResendMessage, useCancelMessage, MessageFilters } from 
 import { api, ApiError } from "@/lib/api";
 import type { Message } from "@/lib/types";
 import { toast } from "sonner";
-import { useQueryClient } from "@tanstack/react-query";
 
 const STATUS_BADGES: Record<string, { label: string; variant: string; icon: React.ReactNode }> = {
   delivered: { label: "Delivered", variant: "text-success bg-success/10", icon: <CheckCircle2 size={10} className="mr-1" /> },
@@ -55,7 +54,6 @@ const MessageLogs = () => {
   const [page, setPage] = useState(1);
   const [detail, setDetail] = useState<Message | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const qc = useQueryClient();
 
   // Debounce search input
   useMemo(() => {
@@ -114,7 +112,7 @@ const MessageLogs = () => {
   const handleResend = async (id: string) => {
     try {
       await resend.mutateAsync(id);
-      toast.success("Message resent");
+      toast.success("New provider message record created. Sandbox sends are simulated.");
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Resend failed");
     }
@@ -126,18 +124,6 @@ const MessageLogs = () => {
       toast.success("Queued message cancelled");
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Cancel failed");
-    }
-  };
-
-  /** Mirror what really happened on the device (device sends, or corrections). */
-  const handleMark = async (id: string, status: "sent" | "delivered" | "failed" | "cancelled") => {
-    try {
-      const updated = await api.markMessage(id, status);
-      setDetail(updated);
-      qc.invalidateQueries();
-      toast.success(`Marked ${status}`);
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Update failed");
     }
   };
 
@@ -158,7 +144,7 @@ const MessageLogs = () => {
               <Badge variant="outline" size="sm"><MessageSquare size={12} className="mr-1" />Logs</Badge>
             </div>
             <h1 className="text-3xl font-bold tracking-tight font-display">Message Logs</h1>
-            <p className="text-muted-foreground">Every message sent through Sorcery, with live delivery status</p>
+            <p className="text-muted-foreground">Message records, including simulated and user-reported outcomes. Delivery is not independently verified.</p>
           </div>
           <div className="flex items-center space-x-3">
             <Button variant="outline" size="sm" onClick={handleExport}>
@@ -252,7 +238,7 @@ const MessageLogs = () => {
                             <p className="truncate">{log.content}</p>
                           </td>
                           <td className="px-4 py-3">
-                            <Badge variant="outline" className={badge.variant}>{badge.icon}{badge.label}</Badge>
+                            <Badge variant="outline" className={badge.variant}>{badge.icon}{log.provider === "sandbox" ? `Simulated ${badge.label.toLowerCase()}` : isDeviceProvider(log.provider) && log.status === "sent" ? "Reported sent" : badge.label}</Badge>
                           </td>
                           <td className="px-4 py-3">
                             <Badge variant="outline" className={log.channel === "whatsapp" ? "bg-green-500/10 text-green-500" : "bg-primary/10 text-primary"}>
@@ -268,7 +254,7 @@ const MessageLogs = () => {
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end">
                                 <DropdownMenuItem onClick={() => setDetail(log)}>View Details</DropdownMenuItem>
-                                {["failed", "cancelled"].includes(log.status) && (
+                                {!isDeviceProvider(log.provider) && ["failed", "cancelled"].includes(log.status) && (
                                   <DropdownMenuItem onClick={() => handleResend(log.id)}>Resend Message</DropdownMenuItem>
                                 )}
                                 {log.status === "queued" && (
@@ -322,7 +308,7 @@ const MessageLogs = () => {
             <div className="space-y-4">
               <div className="rounded-lg bg-muted/60 p-4 text-sm whitespace-pre-wrap">{detail.content}</div>
               <dl className="grid grid-cols-2 gap-3 text-sm">
-                <div><dt className="text-muted-foreground">Status</dt><dd className="font-medium capitalize">{detail.status}</dd></div>
+                <div><dt className="text-muted-foreground">Status</dt><dd className="font-medium">{detail.provider === "sandbox" ? `Simulated ${detail.status}` : isDeviceProvider(detail.provider) && detail.status === "sent" ? "Reported sent" : detail.status}</dd></div>
                 <div><dt className="text-muted-foreground">Channel</dt><dd className="font-medium uppercase">{detail.channel}</dd></div>
                 <div>
                   <dt className="text-muted-foreground">Provider</dt>
@@ -340,17 +326,7 @@ const MessageLogs = () => {
               </dl>
               <div className="flex flex-wrap gap-2 justify-end">
                 <Button variant="outline" size="sm" onClick={() => copyBody(detail.content)}>Copy</Button>
-                {["queued", "sending", "sent"].includes(detail.status) && (
-                  <Button variant="outline" size="sm" onClick={() => handleMark(detail.id, "delivered")}>
-                    Mark delivered
-                  </Button>
-                )}
-                {detail.status !== "failed" && detail.status !== "cancelled" && (
-                  <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => handleMark(detail.id, "failed")}>
-                    Mark failed
-                  </Button>
-                )}
-                <Button size="sm" onClick={() => handleResend(detail.id)}>Resend</Button>
+                {!isDeviceProvider(detail.provider) && <Button size="sm" onClick={() => handleResend(detail.id)}>Resend via provider</Button>}
               </div>
             </div>
           )}
