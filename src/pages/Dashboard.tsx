@@ -25,9 +25,9 @@ const Dashboard = () => {
   const stats = data?.stats;
   const statsData = [
     {
-      title: "Total SMS Sent",
+      title: "Message records",
       value: isLoading ? "…" : String(stats?.totalSent ?? 0),
-      description: "Last 30 days",
+      description: "Last 30 days · includes queued and simulated",
       icon: <MessageSquare size={16} className="text-primary" />,
     },
     {

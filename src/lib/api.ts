@@ -110,10 +110,15 @@ export const api = {
     request<AiBulkResult>('/ai/generate-bulk', json(b)),
   aiHistory: (limit = 20) => request<{ items: AiHistoryItem[] }>(`/ai/history?limit=${limit}`),
 
+  // ── durable phone suppressions ──
+  listSuppressions: (page = 1) => request<Paginated<{ phoneNumber: string; createdAt: string }>>(`/suppressions?page=${page}`),
+  changeSuppression: (body: { phoneNumber: string; action: 'suppress' | 'restore'; note?: string; confirmed?: boolean }) =>
+    request<{ phoneNumber: string; suppressed: boolean }>('/suppressions', json(body)),
+
   // ── messages ──
   sendMessages: (b: {
     body: string; recipients: RecipientInput[]; channel?: 'sms' | 'whatsapp' | 'both';
-    mediaUrl?: string; templateId?: string; aiGenerated?: boolean; idempotencyKey?: string;
+    mediaUrl?: string; templateId?: string; aiGenerated?: boolean; alreadyPersonalized?: boolean; idempotencyKey?: string;
     scheduledAt?: string | null; campaignId?: string | null; via?: 'device' | 'provider';
   }) => request<{
     messages: Message[]; count: number; skippedOptedOut: number;
@@ -130,6 +135,7 @@ export const api = {
       mediaUrl: b.mediaUrl,
       templateId: b.templateId,
       aiGenerated: b.aiGenerated,
+      alreadyPersonalized: b.alreadyPersonalized,
       scheduledAt: b.scheduledAt ?? undefined,
       campaignId: b.campaignId ?? undefined,
       via: b.via,
@@ -141,7 +147,9 @@ export const api = {
     Object.entries(params).forEach(([k, v]) => { if (v !== undefined && v !== '' && v !== 'all') qs.set(k, String(v)); });
     return request<Paginated<Message>>(`/messages?${qs}`);
   },
+  listPendingDeviceMessages: (page = 1) => request<Paginated<Message & { suppressed: boolean }>>(`/messages/device-pending?page=${page}`),
   getMessage: (id: string) => request<Message>(`/messages/${id}`),
+  checkDeviceHandoff: (id: string) => request<Message>(`/messages/${id}/device-check`),
   markMessage: (id: string, status: 'sent' | 'delivered' | 'failed' | 'cancelled') =>
     request<Message>(`/messages/${id}/mark`, { method: 'POST', body: JSON.stringify({ status }) }),
   resendMessage: (id: string) => request<{ message: Message }>(`/messages/${id}/resend`, { method: 'POST' }),

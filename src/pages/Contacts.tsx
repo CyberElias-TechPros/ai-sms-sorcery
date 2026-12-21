@@ -4,6 +4,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Layout from "@/components/Layout";
+import SuppressionManager from "@/components/Contacts/SuppressionManager";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui-custom/Card";
 import { Button } from "@/components/ui-custom/Button";
 import { Input } from "@/components/ui/input";
@@ -180,7 +181,8 @@ const Contacts = () => {
             <p className="text-muted-foreground">The people you reach — groups, tags and opt-out status</p>
           </Reveal>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <SuppressionManager />
             <Button onClick={openAddContactDialog}>
               <UserPlus className="h-4 w-4 mr-2" /> Add Contact
             </Button>

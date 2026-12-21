@@ -8,53 +8,38 @@ Two planes: the **Cloudflare Worker API** and the **Vercel frontend**. Follow th
 
 ### Prerequisites
 
-* A Cloudflare account
+* A Cloudflare account and an explicitly chosen account ID
+* Python 3.11+ (for TOML parsing and preflight checks)
 * An API token with `Workers Scripts:Edit`, `D1:Edit`, `Workers KV:Edit`, `Queues:Edit` permissions
   (or the Global API Key + account email for `wrangler login`)
 * Node 20+
 
-### One-shot (recommended)
+### Review targets before deploying
+
+**The committed `worker/wrangler.toml` and `vercel.json` reference specific existing resources and an existing API host.** Do not deploy a fork unchanged. Confirm ownership and configure your own Cloudflare account, D1, KV, queues, Worker name and frontend rewrite. Use a separate staging environment and run migration and restore rehearsals there first. Free tiers and resource limits are not production guarantees.
+
+The deployment script does not provision resources, generate keys, write secrets or modify `wrangler.toml`. First inspect the offline plan:
 
 ```bash
-export CLOUDFLARE_API_TOKEN=<your token>        # or run `npx wrangler login`
 bash scripts/deploy-cloudflare.sh
 ```
 
-The script:
+Provision the required D1 database, KV namespace, queues and Worker separately, and configure their IDs in `worker/wrangler.toml`. On a **new, empty** deployment only, establish `CREDENTIALS_ENCRYPTION_KEY` through Wrangler's secret-management workflow and store a secure recovery copy. **Never replace an existing key** without a separately designed and tested credential re-encryption procedure: existing saved provider credentials depend on it. Back up D1 and verify a restore before migration. Avoid printing secrets or storing them in repository files or logs.
 
-1. creates the D1 database `ai_sms_sorcery` and applies `worker/migrations/`
-2. creates the KV namespace `KV`
-3. creates the queue `sms-dispatch` (+ its consumer & DLQ via wrangler.toml)
-4. writes the generated IDs into `worker/wrangler.toml`
-5. sets the `CREDENTIALS_ENCRYPTION_KEY` secret (generates one if you don't supply it)
-6. runs `wrangler deploy`
-
-### Manual (step by step)
+Once an existing Worker and its vault key are in place, you can deploy deliberately:
 
 ```bash
-cd worker
-
-# 1) D1
-npx wrangler d1 create ai_sms_sorcery
-# → copy the `database_id` into wrangler.toml [[d1_databases]]
-npx wrangler d1 migrations apply ai_sms_sorcery --remote
-
-# 2) KV
-npx wrangler kv namespace create KV
-# → copy the `id` into wrangler.toml [[kv_namespaces]]
-
-# 3) Queue (producer + consumer + DLQ are declared in wrangler.toml)
-npx wrangler queues create sms-dispatch
-npx wrangler queues create sms-dispatch-dlq
-
-# 4) Secrets
-npx wrangler secret put CREDENTIALS_ENCRYPTION_KEY    # openssl rand -base64 32
-npx wrangler secret put WEBHOOK_SIGNING_SECRET        # optional (Twilio auth token)
-
-# 5) Deploy
-npx wrangler deploy
-# → note the workers.dev URL, e.g. https://ai-sms-sorcery-api.<subdomain>.workers.dev
+# CLOUDFLARE_ACCOUNT_ID must already be configured in your environment.
+bash scripts/deploy-cloudflare.sh --execute \
+  --confirm-account "$CLOUDFLARE_ACCOUNT_ID" \
+  --confirm-d1 YOUR_EXACT_DATABASE_UUID \
+  --confirm-worker YOUR_EXACT_WORKER_NAME \
+  --confirm-backup
 ```
+
+The script compares the confirmations to the configured targets, checks that a vault-key secret **name** exists, applies remote migrations and deploys. The secret-list check cannot verify that the existing key is correct, and `--confirm-backup` is an operator attestation, not a backup. Migration failures prevent deployment; successful migrations are not automatically rolled back. Python 3.11+ and installed Worker dependencies are required. Environment-specific Wrangler configurations are not supported by the script; prepare a separate staging configuration instead.
+
+The GitHub deployment workflow is **manual only**, restricted to dispatch from `main`, and requires the same confirmations. Configure the GitHub `production` environment with required reviewers and `CF_API_TOKEN` / `CF_ACCOUNT_ID` secrets before using it. GitHub environment approval is not automatic unless you configure those protections. The verification workflow does not deploy.
 
 ### Tighten CORS for production
 
@@ -68,9 +53,13 @@ CORS_ORIGINS = "https://your-app.vercel.app"
 ### Verify
 
 ```bash
-curl https://ai-sms-sorcery-api.<subdomain>.workers.dev/api/health
-API=https://ai-sms-sorcery-api.<subdomain>.workers.dev/api bash ../scripts/e2e.sh
+curl https://YOUR_WORKER_HOST/api/health
+# Run scripts/e2e.sh locally by default; see the staging warning below.
 ```
+
+---
+
+The E2E suite creates and deletes accounts and can dispatch test messages. It refuses non-local APIs unless `E2E_ALLOW_REMOTE=I_UNDERSTAND_TESTS_CREATE_AND_DELETE_DATA` is explicitly set. Use that override only for an isolated staging environment you control, after checking credentials and costs; do not run it on production.
 
 ---
 
@@ -99,7 +88,7 @@ Environment variables (optional): none required — the app uses relative `/api`
 * [ ] Schedule a campaign 2 minutes out — it dispatches at the next cron tick
 * [ ] (Optional) add a Twilio/… key in **API Settings → Test Connection**
 * [ ] (Optional) add an OpenAI/… key in **API Settings → Test Connection**
-* [ ] Point Twilio status callbacks at `/api/webhooks/sms/twilio/:messageId` (optional)
+* [ ] Do not configure provider status callbacks: endpoints are disabled pending authenticated integration.
 
 ---
 

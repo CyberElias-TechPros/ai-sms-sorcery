@@ -5,6 +5,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider } from "@/providers/AuthProvider";
+import { useAuthStore } from "@/store/authStore";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import Index from "./pages/Index";
@@ -33,6 +34,17 @@ const queryClient = new QueryClient({
       refetchOnReconnect: true,
     },
   },
+});
+
+// Query keys are shared across accounts; drop cached private data synchronously
+// on sign-out or an account switch, including API-triggered session expiry.
+let queryAccount = useAuthStore.getState().user?.id ?? null;
+useAuthStore.subscribe((state) => {
+  const nextAccount = state.user?.id ?? null;
+  if (nextAccount !== queryAccount) {
+    queryAccount = nextAccount;
+    queryClient.clear();
+  }
 });
 
 const App = () => (

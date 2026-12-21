@@ -55,7 +55,7 @@ cron (* * * * *) ─▶ dispatchDueCampaign() ─▶ createMessages ──┘
                                        sandbox | twilio | vonage | infobip | termii | custom
                                                               │
                                        status update + finalizeCampaign()
-                                       (webhooks may refine status later)
+                                       (provider callbacks currently disabled)
 ```
 
 `deliverMessages()` is the single delivery path shared by inline sends, the queue consumer and
@@ -92,7 +92,7 @@ Status machines:
 * **Rate limiting**: KV fixed-window per IP (global) and per user (login, register, send, AI).
 * **Idempotency**: `X-Idempotency-Key` deduplicates retried sends.
 * **Enumeration safety**: identical login errors + dummy hash work for unknown emails.
-* **Webhooks**: optional Twilio HMAC signature verification (`WEBHOOK_SIGNING_SECRET`).
+* **Webhooks**: provider status endpoints are disabled; authenticated, tenant-bound callbacks remain future work.
 
 ## Frontend architecture
 

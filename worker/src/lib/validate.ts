@@ -133,16 +133,4 @@ export function passwordPolicy(password: unknown, field = 'password'): string {
   return p;
 }
 
-/** GSM-7 basic charset check (approximation sufficient for segment counting). */
-const GSM7 = new Set(
-  "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà".split(''),
-);
-
-export function smsSegments(body: string): { segments: number; encoding: 'GSM-7' | 'UCS-2' } {
-  const isGsm = [...body].every((c) => GSM7.has(c));
-  if (isGsm) {
-    return { segments: Math.max(1, Math.ceil(body.length / (body.length <= 160 ? 160 : 153))), encoding: 'GSM-7' };
-  }
-  const len = [...body].length;
-  return { segments: Math.max(1, Math.ceil(len / (len <= 70 ? 70 : 67))), encoding: 'UCS-2' };
-}
+export { smsSegments } from './smsSegments';

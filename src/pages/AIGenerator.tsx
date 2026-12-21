@@ -77,6 +77,7 @@ const AIGenerator = () => {
           recipients: [item.recipient],
           channel: "sms",
           aiGenerated: true,
+          alreadyPersonalized: true,
           idempotencyKey: crypto.randomUUID(),
         });
       }
@@ -150,7 +151,7 @@ const AIGenerator = () => {
                   <CardContent className="pt-2 space-y-3 text-xs text-muted-foreground">
                     <p><span className="font-medium text-foreground">Country codes: </span>always include one (e.g. +1 for US).</p>
                     <p><span className="font-medium text-foreground">Manual confirmation: </span>WhatsApp opens per recipient — you confirm each send.</p>
-                    <p><span className="font-medium text-foreground">Personalize: </span>personalized messages perform better and reduce spam flags.</p>
+                    <p><span className="font-medium text-foreground">Personalize: </span>check each recipient’s permission and review personalized messages before sending.</p>
                   </CardContent>
                 </Card>
 
@@ -162,7 +163,7 @@ const AIGenerator = () => {
                   </CardHeader>
                   <CardContent className="pt-2 space-y-3 text-xs text-muted-foreground">
                     <p><span className="font-medium text-foreground">Be specific: </span>include audience, tone and purpose.</p>
-                    <p><span className="font-medium text-foreground">Keep it brief: </span>under 160 characters = one SMS segment.</p>
+                    <p><span className="font-medium text-foreground">Keep it brief: </span>SMS segment counts depend on encoding; emoji and some symbols can use more space.</p>
                     <p><span className="font-medium text-foreground">Include a CTA: </span>clear call-to-action drives engagement.</p>
                   </CardContent>
                 </Card>

@@ -1,19 +1,27 @@
-name: Deploy backend
+name: Deploy backend (manual)
 
-# Deploys the ai-sms-sorcery-api worker on push to main (calm-disk account).
-# Applies outstanding D1 migrations (worker/migrations/*.sql) before every
-# deploy, so new migration files ship automatically with the code that needs
-# them. Worker secret CREDENTIALS_ENCRYPTION_KEY must exist (set once via
-# `wrangler secret put`); this workflow never touches it.
-# Requires repo secrets CF_API_TOKEN + CF_ACCOUNT_ID.
-
+# Only a human-triggered deployment from main is allowed. Configure required
+# reviewers on the production environment in GitHub for approval enforcement.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "worker/**"
-      - ".github/workflows/deploy-backend.yml"
   workflow_dispatch:
+    inputs:
+      confirm_account:
+        description: Cloudflare account ID to deploy to
+        required: true
+        type: string
+      confirm_d1:
+        description: Exact D1 database UUID in worker/wrangler.toml
+        required: true
+        type: string
+      confirm_worker:
+        description: Exact Worker name in worker/wrangler.toml
+        required: true
+        type: string
+      confirm_backup:
+        description: Recent backup and restore procedure verified (not automated)
+        required: true
+        type: boolean
+        default: false
 
 concurrency:
   group: deploy-backend
@@ -22,36 +30,41 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: worker
+    environment: production
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+      CONFIRM_ACCOUNT: ${{ inputs.confirm_account }}
+      CONFIRM_D1: ${{ inputs.confirm_d1 }}
+      CONFIRM_WORKER: ${{ inputs.confirm_worker }}
+      CONFIRM_BACKUP: ${{ inputs.confirm_backup }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Preflight secrets
+      - name: Require main and verified backup
+        shell: bash
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "::error::Missing CF_API_TOKEN / CF_ACCOUNT_ID repo secrets (calm-disk account)."
-            exit 1
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != 'refs/heads/main' ]]; then
+            echo 'Production deploy must be dispatched from main.' >&2; exit 1
           fi
+          if [[ "$CONFIRM_BACKUP" != 'true' ]]; then
+            echo 'Verify the backup and restore procedure before deploying.' >&2; exit 1
+          fi
+          if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+            echo 'Configure CF_API_TOKEN and CF_ACCOUNT_ID in the production environment.' >&2; exit 1
+          fi
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: worker/package-lock.json
       - run: npm ci --no-fund --no-audit
-      - name: Apply D1 migrations
-        run: npx wrangler d1 migrations apply ai_sms_sorcery --remote
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
-      - name: Deploy Worker
-        run: npx wrangler deploy
-      - name: Verify health
+        working-directory: worker
+      - name: Deploy reviewed target
+        shell: bash
         run: |
-          body="$(curl -fsS https://ai-sms-sorcery-api.calm-disk-8311.workers.dev/api/health)"
-          echo "$body"
-          echo "$body" | grep -q '"status":"ok"' || {
-            echo "::error::ai-sms-sorcery-api health check failed"; exit 1; }
+          bash scripts/deploy-cloudflare.sh --execute \
+            --confirm-account "$CONFIRM_ACCOUNT" \
+            --confirm-d1 "$CONFIRM_D1" \
+            --confirm-worker "$CONFIRM_WORKER" \
+            --confirm-backup

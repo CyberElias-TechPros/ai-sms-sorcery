@@ -4,15 +4,14 @@
  * Messages are handed to the phone's OWN apps via URI schemes, so they travel
  * over the user's own SIM / phone number / local network:
  *
- *   sms:+PHONE?&body=…        native SMS composer (iOS & Android compatible)
+ *   sms:+PHONE?&body=…        native SMS composer (device support varies)
  *   whatsapp://send?phone=…   WhatsApp app (iOS)
  *   intent://send?phone=…     WhatsApp app (Android)
  *   https://wa.me/…           WhatsApp (desktop / fallback)
  *
  * The user always confirms each send manually on the device — which is both
- * the anti-spam design and the product promise: your phone, your number,
- * your network. Plus the original anti-spam toolkit: paced opening and
- * hourly send budgets.
+ * the product promise: your phone, your number, your network. Local counters
+ * and pauses do not guarantee carrier acceptance or legal compliance.
  */
 
 export type DeviceChannel = 'sms' | 'whatsapp';
@@ -26,8 +25,8 @@ export function sanitizePhone(phone: string): string {
 }
 
 /**
- * Cross-platform `sms:` URI. The `?&body=` form is the one delimiter layout
- * that both iOS Messages and Android handle correctly.
+ * SMS URI using the `?&body=` delimiter. Actual support and body handling
+ * vary by OS and messaging app and require testing on supported devices.
  */
 export function buildSmsUri(phone: string, body: string): string {
   const number = sanitizePhone(phone);
@@ -90,14 +89,5 @@ export function incrementHourlySends(): void {
   const now = Date.now();
   const resetAt = now < state.resetsAt ? state.resetsAt : now + 3_600_000;
   const count = now < state.resetsAt ? state.used + 1 : 1;
-  localStorage.setItem(COUNTER_KEY, JSON.stringify({ count, resetAt }));
-}
-
-/** Light message variation to reduce carrier/WhatsApp spam-flagging. */
-export function addRandomization(message: string): string {
-  if (Math.random() > 0.7 && !/^(hi|hello|hey)/i.test(message)) {
-    const greetings = ['Hi', 'Hello', 'Hey', 'Good day'];
-    message = `${greetings[Math.floor(Math.random() * greetings.length)]}! ${message}`;
-  }
-  return message;
+  try { localStorage.setItem(COUNTER_KEY, JSON.stringify({ count, resetAt })); } catch { /* counter is optional */ }
 }

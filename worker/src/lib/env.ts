@@ -13,8 +13,6 @@ export interface Env {
   CREDENTIALS_ENCRYPTION_KEY?: string;
   /** Comma-separated list of allowed browser origins. `*` in dev. */
   CORS_ORIGINS?: string;
-  /** HMAC key used to verify provider webhook signatures (e.g. Twilio) */
-  WEBHOOK_SIGNING_SECRET?: string;
   /** Deployment environment label */
   ENVIRONMENT?: string;
 }

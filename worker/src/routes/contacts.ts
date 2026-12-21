@@ -9,6 +9,7 @@ import { uuid } from '../lib/crypto';
 import { asString, asEmail, asPhone, asOptionalPhone, asStringArray, E164_RE, EMAIL_RE } from '../lib/validate';
 import { AuthContext } from '../lib/auth';
 import { ContactRow, publicContact } from '../lib/rows';
+import { setSuppression } from './suppressions';
 
 const SORTS: Record<string, string> = {
   name: 'name COLLATE NOCASE',
@@ -104,7 +105,10 @@ export async function updateContact(ctx: AuthContext, env: Env, request: Request
   const group = groupRaw !== undefined ? (asString(groupRaw, 'group', { max: 60, required: false }) || null) : existing.group_name;
   const tags = body.tags !== undefined ? asStringArray(body.tags, 'tags') : JSON.parse(existing.tags || '[]');
   const notes = body.notes !== undefined ? (body.notes ? asString(body.notes, 'notes', { max: 2000, required: false }) : null) : existing.notes;
-  const optedOut = body.optedOut !== undefined ? (body.optedOut ? 1 : 0) : existing.opted_out;
+  if (body.optedOut !== undefined && typeof body.optedOut !== 'boolean') throw badRequest('optedOut must be a boolean');
+  if (body.optedOut === false && existing.opted_out) throw conflict('Use the suppression list to restore a number with an explanation');
+  if (body.optedOut === true && phoneNumber !== existing.phone_number) throw badRequest('Update the phone number separately from recording an opt-out');
+  if (body.optedOut === true) await setSuppression(env, ctx.user.id, phoneNumber, 'suppress', 'Manual contact opt-out');
 
   if (phoneNumber !== existing.phone_number) {
     const dup = await env.DB.prepare('SELECT id FROM contacts WHERE user_id = ? AND phone_number = ? AND id != ?')
@@ -114,10 +118,10 @@ export async function updateContact(ctx: AuthContext, env: Env, request: Request
   }
 
   await env.DB.prepare(
-    `UPDATE contacts SET name=?, phone_number=?, email=?, group_name=?, tags=?, notes=?, opted_out=?, updated_at=?
+    `UPDATE contacts SET name=?, phone_number=?, email=?, group_name=?, tags=?, notes=?, updated_at=?
      WHERE id = ? AND user_id = ?`,
   )
-    .bind(name, phoneNumber, email, group, JSON.stringify(tags), notes, optedOut, nowIso(), existing.id, ctx.user.id)
+    .bind(name, phoneNumber, email, group, JSON.stringify(tags), notes, nowIso(), existing.id, ctx.user.id)
     .run();
   const row = (await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(existing.id).first<ContactRow>())!;
   return json(publicContact(row));

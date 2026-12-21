@@ -4,9 +4,9 @@
  */
 
 import { Env } from '../lib/env';
-import { json, readJson, notFound, nowIso, clientIp, badRequest } from '../lib/http';
+import { json, readJson, notFound, nowIso, clientIp, badRequest, conflict } from '../lib/http';
 import { uuid } from '../lib/crypto';
-import { asString, asEnum, asRecipients, asBool, smsSegments } from '../lib/validate';
+import { asString, asEnum, asRecipients, asBool, asInt, smsSegments } from '../lib/validate';
 import { AuthContext } from '../lib/auth';
 import { usageLimit } from '../lib/ratelimit';
 import { MessageRow, TemplateRow, UserRow, publicMessage, RecipientJson } from '../lib/rows';
@@ -25,11 +25,13 @@ export async function sendMessages(ctx: AuthContext, env: Env, request: Request)
   const recipients = asRecipients(body.recipients);
   const channel = asEnum(body.channel, CHANNELS, 'channel', 'sms');
   const via = asEnum(body.via, ['device', 'provider'] as const, 'via', 'provider');
+  if (via === 'provider' && channel !== 'sms') throw badRequest('Cloud dispatch supports SMS only; use device handoff for WhatsApp');
   const mediaUrl = body.mediaUrl
     ? asString(body.mediaUrl, 'mediaUrl', { max: 2000, pattern: /^https:\/\// })
     : null;
   const templateId = body.templateId ? asString(body.templateId, 'templateId', { max: 64, required: false }) : null;
   const aiGenerated = asBool(body.aiGenerated, 'aiGenerated', false);
+  const alreadyPersonalized = asBool(body.alreadyPersonalized, 'alreadyPersonalized', false);
   const idempotencyKey =
     request.headers.get('x-idempotency-key') ||
     (body.idempotencyKey ? asString(body.idempotencyKey, 'idempotencyKey', { max: 100, required: false }) : null);
@@ -69,6 +71,7 @@ export async function sendMessages(ctx: AuthContext, env: Env, request: Request)
       campaignId,
       source: via === 'device' ? 'composer' : 'composer',
       aiGenerated,
+      alreadyPersonalized,
       templateId,
       idempotencyKey: channels.length > 1 && idempotencyKey ? `${idempotencyKey}:${ch}` : idempotencyKey,
       via,
@@ -114,6 +117,39 @@ async function loadMessages(env: Env, ids: string[]): Promise<MessageRow[]> {
   return (
     await env.DB.prepare(`SELECT * FROM messages WHERE id IN (${placeholders})`).bind(...ids).all<MessageRow>()
   ).results;
+}
+
+/** Recovery is a list of records without an outcome, not the phone's sent history. */
+export async function listPendingDeviceMessages(ctx: AuthContext, env: Env, request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const page = asInt(url.searchParams.get('page'), 'page', { min: 1, max: 10000, fallback: 1 });
+  const pageSize = asInt(url.searchParams.get('pageSize'), 'pageSize', { min: 1, max: 50, fallback: 25 });
+  const where = "user_id = ? AND status = 'queued' AND provider IN ('phone-uri','whatsapp-deeplink')";
+  const total = await env.DB.prepare(`SELECT COUNT(*) AS n FROM messages WHERE ${where}`)
+    .bind(ctx.user.id).first<{ n: number }>();
+  const rows = await env.DB.prepare(
+    `SELECT m.*, EXISTS(SELECT 1 FROM suppressions s WHERE s.user_id = m.user_id AND s.phone_number = m.to_phone) AS suppressed
+     FROM messages m WHERE m.user_id = ? AND m.status = 'queued' AND m.provider IN ('phone-uri','whatsapp-deeplink')
+     ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?`,
+  ).bind(ctx.user.id, pageSize, (page - 1) * pageSize).all<MessageRow & { suppressed: number }>();
+  return json({ items: rows.results.map((row) => ({ ...publicMessage(row), suppressed: !!row.suppressed })),
+    total: total?.n ?? 0, page, pageSize }, { headers: { 'cache-control': 'no-store' } });
+}
+
+/** Check the current server state immediately before a user-initiated handoff.
+ * This is a point-in-time check, not a reservation or proof of consent. */
+export async function checkDeviceHandoff(ctx: AuthContext, env: Env, params: Record<string, string>): Promise<Response> {
+  const row = await env.DB.prepare('SELECT * FROM messages WHERE id = ? AND user_id = ?')
+    .bind(params.id, ctx.user.id).first<MessageRow>();
+  if (!row) throw notFound('Message not found');
+  if (!['phone-uri', 'whatsapp-deeplink'].includes(row.provider) || row.status !== 'queued') {
+    throw conflict('This device message is no longer queued');
+  }
+  const suppressed = await env.DB.prepare(
+    'SELECT phone_number FROM suppressions WHERE user_id = ? AND phone_number = ?',
+  ).bind(ctx.user.id, row.to_phone).first();
+  if (suppressed) throw conflict('This recipient has opted out. Skip this message.');
+  return json(publicMessage(row));
 }
 
 export async function listMessages(ctx: AuthContext, env: Env, request: Request): Promise<Response> {
@@ -178,6 +214,9 @@ export async function resendMessage(ctx: AuthContext, env: Env, request: Request
     .bind(params.id, ctx.user.id)
     .first<MessageRow>();
   if (!original) throw notFound('Message not found');
+  if (['phone-uri', 'whatsapp-deeplink'].includes(original.provider)) {
+    throw conflict('Device messages cannot be resent via the cloud. Start a new device queue in the composer.');
+  }
 
   const result = await createMessages(env, await userRow(ctx, env), {
     recipients: [{ phoneNumber: original.to_phone, name: original.to_name ?? undefined }],
@@ -220,16 +259,17 @@ export async function cancelMessage(ctx: AuthContext, env: Env, params: Record<s
     .first<MessageRow>();
   if (!row) throw notFound('Message not found');
   if (row.status !== 'queued') throw badRequest('Only queued messages can be cancelled');
-  await env.DB.prepare("UPDATE messages SET status = 'cancelled', updated_at = ? WHERE id = ?")
-    .bind(nowIso(), row.id)
+  const update = await env.DB.prepare("UPDATE messages SET status = 'cancelled', updated_at = ? WHERE id = ? AND user_id = ? AND status = 'queued'")
+    .bind(nowIso(), row.id, ctx.user.id)
     .run();
+  if (!update.meta.changes) throw conflict('Message is no longer queued and cannot be cancelled');
   const fresh = (await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(row.id).first<MessageRow>())!;
   return json(publicMessage(fresh));
 }
 
 /**
  * Manual status marking — used by the device send queue to record what
- * actually happened on the phone (sent / delivered / failed / skipped).
+ * the user reports on the phone (sent / failed / skipped).
  */
 export async function markMessage(ctx: AuthContext, env: Env, request: Request, params: Record<string, string>): Promise<Response> {
   const body = await readJson(request);
@@ -238,6 +278,12 @@ export async function markMessage(ctx: AuthContext, env: Env, request: Request, 
     .bind(params.id, ctx.user.id)
     .first<MessageRow>();
   if (!row) throw notFound('Message not found');
+  if (!['phone-uri', 'whatsapp-deeplink'].includes(row.provider)) {
+    throw conflict('Provider messages cannot be manually marked');
+  }
+  if (status === 'delivered') throw conflict('Device delivery cannot be verified');
+  if (row.status === status) return json(publicMessage(row));
+  if (row.status !== 'queued') throw conflict('This device message already has an outcome');
 
   const now = nowIso();
   await env.DB.prepare(
@@ -246,9 +292,9 @@ export async function markMessage(ctx: AuthContext, env: Env, request: Request, 
        delivered_at = CASE WHEN ? = 'delivered' THEN ? ELSE delivered_at END,
        error = CASE WHEN ? = 'failed' THEN COALESCE(error, 'Marked failed on device') ELSE error END,
        updated_at = ?
-     WHERE id = ?`,
+     WHERE id = ? AND status = ?`,
   )
-    .bind(status, status, now, status, now, status, now, row.id)
+    .bind(status, status, now, status, now, status, now, row.id, row.status)
     .run();
 
   if (row.campaign_id) {
@@ -256,6 +302,7 @@ export async function markMessage(ctx: AuthContext, env: Env, request: Request, 
   }
 
   const fresh = (await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(row.id).first<MessageRow>())!;
+  if (fresh.status !== status) throw conflict('Message status changed; refresh and try again');
   return json(publicMessage(fresh));
 }
 

@@ -10,6 +10,7 @@ import {
 import { nowIso, conflict, unprocessable } from './lib/http';
 import { uuid } from './lib/crypto';
 import { smsSegments, RecipientInput } from './lib/validate';
+import { renderNameVariable } from './lib/messageTemplate';
 import { decryptSecret } from './lib/crypto';
 import { sendSms, SmsCredentials } from './providers/sms';
 
@@ -21,12 +22,14 @@ export interface CreateMessagesInput {
   campaignId?: string;
   source: MessageRow['source'];
   aiGenerated?: boolean;
+  /** Set only when caller supplies text already personalized for this recipient. */
+  alreadyPersonalized?: boolean;
   templateId?: string | null;
   idempotencyKey?: string | null;
   /**
    * 'device'  — local phone-URI hand-off (primary): the user's own SIM sends the
    *             message from their phone. No quota gate, no provider call; rows
-   *             are marked `sent` via `phone-uri` / `whatsapp-deeplink`.
+   *             remain queued until the user reports an outcome.
    * 'provider'— cloud gateway dispatch (Twilio et al. / sandbox). Quota applies.
    */
   via?: 'device' | 'provider';
@@ -80,6 +83,17 @@ export function applyCompliance(
   return { body, footerAppended: false };
 }
 
+/** Validate the whole batch before inserting any rows, then reuse these bodies. */
+export function preparePersonalizedBodies(body: string, recipients: Array<{ name?: string | null }>, alreadyRendered = false): string[] {
+  return recipients.map((recipient, index) => {
+    let rendered: string;
+    try { rendered = alreadyRendered ? body : renderNameVariable(body, recipient.name); }
+    catch { throw unprocessable(`Recipient ${index + 1} needs a name to use {{name}}`, { recipientIndex: index }); }
+    if (rendered.length > 3200) throw unprocessable(`Message for recipient ${index + 1} is too long after personalization`, { recipientIndex: index, maxLength: 3200 });
+    return rendered;
+  });
+}
+
 /**
  * Create message rows (status `queued`), enforcing quota + opt-outs.
  * Does NOT send — call dispatchMessages() for delivery.
@@ -92,19 +106,18 @@ export async function createMessages(
   const settings = await getSettings(env, user.id);
   const { body: finalBody, footerAppended } = applyCompliance(input.body, settings);
 
-  // Filter opted-out contacts
-  const contactIds = input.recipients.map((r) => r.contactId).filter(Boolean) as string[];
-  const optedOut = new Set<string>();
-  if (contactIds.length > 0) {
-    const placeholders = contactIds.map(() => '?').join(',');
-    const rows = await env.DB.prepare(
-      `SELECT id FROM contacts WHERE user_id = ? AND opted_out = 1 AND id IN (${placeholders})`,
-    )
-      .bind(user.id, ...contactIds)
-      .all<{ id: string }>();
-    for (const r of rows.results) optedOut.add(r.id);
-  }
-  const recipients = input.recipients.filter((r) => !(r.contactId && optedOut.has(r.contactId)));
+  // Check both IDs and phone numbers: callers must not bypass an opt-out by
+  // omitting a contact ID. Both values are scoped to the current user.
+  const optedOutRows = await env.DB.prepare(
+    'SELECT id, phone_number FROM contacts WHERE user_id = ? AND opted_out = 1',
+  ).bind(user.id).all<{ id: string; phone_number: string }>();
+  const optedOutIds = new Set(optedOutRows.results.map((r) => r.id));
+  const suppressionRows = await env.DB.prepare('SELECT phone_number FROM suppressions WHERE user_id = ?')
+    .bind(user.id).all<{ phone_number: string }>();
+  const optedOutPhones = new Set([...optedOutRows.results, ...suppressionRows.results].map((r) => r.phone_number));
+  const recipients = input.recipients.filter((r) =>
+    !(r.contactId && optedOutIds.has(r.contactId)) && !optedOutPhones.has(r.phoneNumber),
+  );
   const skippedOptedOut = input.recipients.length - recipients.length;
   if (recipients.length === 0) {
     throw unprocessable('All selected recipients have opted out of messages');
@@ -140,11 +153,10 @@ export async function createMessages(
 
   const now = nowIso();
   const channelDefault: 'sms' | 'whatsapp' = input.channel === 'whatsapp' ? 'whatsapp' : 'sms';
-  const segments = smsSegments(finalBody).segments;
+  const bodies = preparePersonalizedBodies(finalBody, recipients, input.source === 'resend' || !!input.alreadyPersonalized);
   const messages: MessageRow[] = [];
 
-  // Device hand-off rows are `sent` the moment they are created: the URI queue
-  // (the phone itself) is the sender, and the user confirms each hop on-device.
+  // Device hand-off rows remain queued until the user reports an outcome.
   const deviceProvider = channelDefault === 'whatsapp' ? 'whatsapp-deeplink' : 'phone-uri';
 
   for (let i = 0; i < recipients.length; i++) {
@@ -157,19 +169,19 @@ export async function createMessages(
       channel: channelDefault,
       to_phone: r.phoneNumber,
       to_name: r.name ?? null,
-      body: finalBody,
+      body: bodies[i],
       media_url: input.mediaUrl ?? null,
-      status: isDevice ? 'sent' : 'queued',
+      status: 'queued',
       provider: isDevice ? deviceProvider : 'sandbox',
       provider_message_id: null,
       error: null,
       ai_generated: input.aiGenerated ? 1 : 0,
       template_id: input.templateId ?? null,
       source: input.source,
-      segments,
+      segments: smsSegments(bodies[i]).segments,
       idempotency_key: input.idempotencyKey ? `${input.idempotencyKey}:${i}` : null,
       created_at: now,
-      sent_at: isDevice ? now : null,
+      sent_at: null,
       delivered_at: null,
       updated_at: now,
     };
@@ -240,7 +252,7 @@ export async function deliverMessages(env: Env, job: DispatchJob): Promise<void>
   const placeholders = messageIds.map(() => '?').join(',');
   const rows = (
     await env.DB.prepare(
-      `SELECT * FROM messages WHERE user_id = ? AND id IN (${placeholders}) AND status IN ('queued','sending')`,
+      `SELECT * FROM messages WHERE user_id = ? AND id IN (${placeholders}) AND status = 'queued' AND provider NOT IN ('phone-uri','whatsapp-deeplink')`,
     )
       .bind(userId, ...messageIds)
       .all<MessageRow>()
@@ -251,21 +263,20 @@ export async function deliverMessages(env: Env, job: DispatchJob): Promise<void>
 
   for (const msg of rows) {
     const now = nowIso();
-    await env.DB.prepare("UPDATE messages SET status = 'sending', updated_at = ? WHERE id = ?")
-      .bind(now, msg.id)
-      .run();
-
-    if (msg.channel === 'whatsapp') {
-      // WhatsApp is a manual/deep-link send from the client — no carrier API here.
-      await env.DB.prepare(
-        `UPDATE messages SET status = 'delivered', provider = 'whatsapp-deeplink', provider_message_id = ?,
-           sent_at = ?, delivered_at = ?, updated_at = ? WHERE id = ?`,
-      )
-        .bind(`wa_${msg.id.slice(0, 8)}`, now, now, now, msg.id)
-        .run();
-      sent++;
+    // Recheck suppression at dispatch time; consent can change after staging.
+    const suppressed = await env.DB.prepare(
+      'SELECT phone_number FROM suppressions WHERE user_id = ? AND phone_number = ?',
+    ).bind(userId, msg.to_phone).first();
+    if (suppressed || msg.channel !== 'sms') {
+      await env.DB.prepare("UPDATE messages SET status = 'failed', error = ?, updated_at = ? WHERE id = ? AND status = 'queued'")
+        .bind(suppressed ? 'Recipient opted out before dispatch' : 'Cloud WhatsApp dispatch is not supported', now, msg.id).run();
+      failed++;
       continue;
     }
+    // Claim once: a duplicated job must not send an already-claimed message.
+    const claim = await env.DB.prepare("UPDATE messages SET status = 'sending', updated_at = ? WHERE id = ? AND status = 'queued'")
+      .bind(now, msg.id).run();
+    if (!claim.meta.changes) continue;
 
     try {
       const result = await sendSms(creds, {
